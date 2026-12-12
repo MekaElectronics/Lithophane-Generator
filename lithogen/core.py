@@ -208,6 +208,24 @@ class LithophaneResult:
         return "\n".join(lines)
 
 
+def curve_radius_limit(image_shape: tuple[int, int], settings: LithophaneSettings) -> float:
+    r"""
+    Tightest bend radius this image allows at these settings.
+
+    The plate is wrapped along its width, so a wider plate, from a wider
+    image or a larger size, needs a larger radius before its edges meet.
+
+    :param image_shape: source (height, width) in pixels
+    :param settings: settings that size the plate
+    :return: minimum curve_radius in mm
+    """
+    _, _, width_mm, _ = imaging.target_grid(
+        image_shape, settings.pitch_mm, settings.width_mm, settings.height_mm, settings.longest_mm
+    )
+    thickest = max(settings.max_mm, settings.border_thickness_mm or 0.0)
+    return geometry.min_curve_radius(width_mm, thickest)
+
+
 def _fit_triangle_budget(
     shape: tuple[int, int], settings: LithophaneSettings, verbose: bool
 ) -> LithophaneSettings:
@@ -292,6 +310,13 @@ def generate(
     gray = imaging.load_grayscale(image_path)
 
     settings = _fit_triangle_budget(gray.shape, settings, verbose)
+    if settings.curve_radius:
+        limit = curve_radius_limit(gray.shape, settings)
+        if settings.curve_radius < limit:
+            raise ValueError(
+                f"bend radius {settings.curve_radius:g} mm is too tight for this image at this size: "
+                f"the edges would overlap. Use at least {limit:.1f} mm, or leave the plate flat."
+            )
 
     tone, width_mm, height_mm = imaging.prepare(
         gray,

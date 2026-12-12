@@ -16,7 +16,7 @@ import tempfile
 
 try:
     from PyQt5.QtCore import QPointF, QRectF, Qt, QThread, QTimer, pyqtSignal
-    from PyQt5.QtGui import QColor, QIcon, QPainter, QPalette, QPen
+    from PyQt5.QtGui import QColor, QCursor, QIcon, QPainter, QPalette, QPen
     from PyQt5.QtWidgets import (
         QApplication,
         QCheckBox,
@@ -37,6 +37,7 @@ try:
         QSlider,
         QSpinBox,
         QTabWidget,
+        QToolTip,
         QVBoxLayout,
         QWidget
     )
@@ -47,17 +48,18 @@ except ImportError as exc:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lithogen import LithophaneSettings, generate  # noqa: E402
+from lithogen import LithophaneSettings, curve_radius_limit, generate, load_grayscale  # noqa: E402
 from lithogen.imaging import RESAMPLE_FILTERS  # noqa: E402,F401
 from lithogen.tone import CURVES  # noqa: E402
 
 DEFAULT_OPACITY_PCT = 85
 FIELD_WIDTH = 112
 
-RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lithogen", "resources", "gui")
 PALETTE_PATH = os.path.join(RESOURCES, "palette.json")
 THEME_PATH = os.path.join(RESOURCES, "theme.qss")
 ICON_PATH = os.path.join(RESOURCES, "Icon.ico")
+HELP_PATH = os.path.join(RESOURCES, "help.json")
 
 def load_palette(path: str = PALETTE_PATH) -> dict:
     r"""
@@ -314,12 +316,93 @@ def _spin(lo, hi, step, value, suffix="", decimals=2):
     return box
 
 
+def load_help(path: str = HELP_PATH) -> dict:
+    r"""
+    Read help.json: the text behind each setting's info icon.
+
+    :param path: path to the help file
+    :return: dict of setting keys to help text
+    """
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+HELP = load_help()
+
+
+class InfoIcon(QLabel):
+    r"""
+    A small "i" that explains the setting next to it, on hover or on click.
+    """
+
+    def __init__(self, text: str):
+        super().__init__("i")
+        self.setObjectName("info")
+        self.setAlignment(Qt.AlignCenter)
+        self.setFixedSize(16, 16)
+        self.setToolTip(text)
+        self.setCursor(Qt.WhatsThisCursor)
+
+    def mousePressEvent(self, event) -> None:
+        QToolTip.showText(QCursor.pos(), self.toolTip(), self)
+        event.accept()
+
+
+def _with_info(control, key: str, extra: QWidget | None = None) -> QHBoxLayout:
+    r"""
+    A form field followed by its info icon.
+
+    :param control: the widget, or a layout, the help is about
+    :param key: entry in HELP
+    :param extra: optional widget after the icon, such as a hint
+    :return: the row layout, ready for QFormLayout.addRow
+    """
+    row = QHBoxLayout()
+    row.setSpacing(6)
+    if isinstance(control, QWidget):
+        if isinstance(control, (QDoubleSpinBox, QSpinBox, QComboBox)):
+            control.setFixedWidth(FIELD_WIDTH)
+        control.setToolTip(HELP[key])
+        row.addWidget(control)
+    else:
+        row.addLayout(control)
+    row.addWidget(InfoIcon(HELP[key]))
+    if extra is not None:
+        row.addWidget(extra)
+    row.addStretch(1)
+    return row
+
+
+def _radius_spin() -> QDoubleSpinBox:
+    r"""
+    Bend radius box: 0 reads as flat, and the value only lands on Enter,
+    focus loss or an arrow click, so the minimum is not enforced mid-typing.
+    """
+    box = _spin(0.0, 500.0, 5.0, 0.0, " mm", 1)
+    box.setSpecialValueText("flat")
+    box.setKeyboardTracking(False)
+    return box
+
+
+def _hint_label() -> QLabel:
+    r"""
+    Dim note shown after a field's info icon.
+    """
+    label = QLabel()
+    label.setObjectName("hint")
+    return label
+
+
 class LithoGenWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("LithoGen")
         self.setGeometry(100, 100, 1300, 800)
 
+        self._image_shape: tuple[int, int] | None = None
+        self._radius_limits: dict = {}
+        self._radius_floor: dict = {}
+        self._enforcing = False
         self._image_path: str | None = None
         self._result = None
         self._worker: GenerateWorker | None = None
@@ -484,26 +567,23 @@ class LithoGenWindow(QMainWindow):
         self.opacity.setRange(5, 100)
         self.opacity.setValue(DEFAULT_OPACITY_PCT)
         self.opacity.setFixedWidth(96)
-        self.opacity.setToolTip("How solid the model looks in the viewer.\nTurn it down to see the thickness through the plate, the way the\nlight will. This only affects the preview, never the exported mesh.")
+        self.opacity.setToolTip(HELP["opacity"])
         self.opacity_label = QLabel()
         self.opacity.valueChanged.connect(self._on_opacity_changed)
         opacity_row = QHBoxLayout()
         opacity_row.setSpacing(6)
         opacity_row.addWidget(self.opacity)
         opacity_row.addWidget(self.opacity_label)
-        form.addRow("Opacity", opacity_row)
+        form.addRow("Opacity", _with_info(opacity_row, "opacity"))
 
         self.rotation_mode = QComboBox()
-        self.rotation_mode.setFixedWidth(FIELD_WIDTH)
         self.rotation_mode.addItems(["Click to spin", "Drag to turn"])
-        self.rotation_mode.setToolTip("Click to spin: hold the button and the model keeps turning, faster\nthe further the pointer sits from the middle.\nDrag to turn: the model follows the mouse and stops when you do.")
         self.rotation_mode.currentIndexChanged.connect(self._apply_interactor_style)
-        form.addRow("Rotation", self.rotation_mode)
+        form.addRow("Rotation", _with_info(self.rotation_mode, "rotation"))
 
         self.rotation_speed = _spin(0.1, 4.0, 0.1, 1.0, "x", 1)
-        self.rotation_speed.setToolTip("How far the model turns for the same mouse movement.")
         self.rotation_speed.valueChanged.connect(self._apply_interactor_style)
-        form.addRow("Sensitivity", self.rotation_speed)
+        form.addRow("Sensitivity", _with_info(self.rotation_speed, "sensitivity"))
 
         reset_view = QPushButton("Reset view")
         reset_view.setMaximumWidth(110)
@@ -559,6 +639,9 @@ class LithoGenWindow(QMainWindow):
         self.tabs.addTab(self._build_lithophane_tab(), "Lithophane")
         self.tabs.addTab(self._build_logo_tab(), "Logo")
         self.tabs.currentChanged.connect(self._on_mode_changed)
+        # Nothing to tune until there is an image; open_image turns this on.
+        self.tabs.setEnabled(False)
+        self.tabs.setToolTip("Open an image to change the settings.")
         column.addWidget(self.tabs)
 
         self.generate_button = QPushButton("Generate preview")
@@ -590,8 +673,8 @@ class LithoGenWindow(QMainWindow):
         size_form = QFormLayout(size_box)
         self.longest = _spin(10, 500, 5, 100.0, " mm", 1)
         self.pitch = _spin(0.05, 1.0, 0.05, 0.2, " mm", 3)
-        size_form.addRow("Longest side", self.longest)
-        size_form.addRow("Sample pitch", self.pitch)
+        size_form.addRow("Longest side", _with_info(self.longest, "longest"))
+        size_form.addRow("Sample pitch", _with_info(self.pitch, "pitch"))
         column.addWidget(size_box)
 
         thick_box = QGroupBox("Thickness")
@@ -599,12 +682,10 @@ class LithoGenWindow(QMainWindow):
         self.min_mm = _spin(0.1, 5.0, 0.1, 0.6, " mm")
         self.max_mm = _spin(0.5, 10.0, 0.1, 3.0, " mm")
         self.curve = QComboBox()
-        self.curve.setMaximumWidth(FIELD_WIDTH)
         self.curve.addItems(CURVES)
-        self.curve.setToolTip("beer: compensates for how light falls off exponentially through\nplastic, so mid-tones survive. linear: raw thickness ramp.")
-        thick_form.addRow("Highlights (min)", self.min_mm)
-        thick_form.addRow("Shadows (max)", self.max_mm)
-        thick_form.addRow("Tone curve", self.curve)
+        thick_form.addRow("Highlights (min)", _with_info(self.min_mm, "min_mm"))
+        thick_form.addRow("Shadows (max)", _with_info(self.max_mm, "max_mm"))
+        thick_form.addRow("Tone curve", _with_info(self.curve, "curve"))
         column.addWidget(thick_box)
 
         look_box = QGroupBox("Image")
@@ -616,38 +697,34 @@ class LithoGenWindow(QMainWindow):
         self.autolevel.setChecked(True)
         self.invert = QCheckBox("Invert")
         self.mirror = QCheckBox("Mirror")
-        look_form.addRow("Sharpen", self.sharpen)
-        look_form.addRow("Smooth", self.smooth)
-        look_form.addRow("Contrast", self.contrast)
-        look_form.addRow(self.autolevel)
-        look_form.addRow(self.invert)
-        look_form.addRow(self.mirror)
+        look_form.addRow("Sharpen", _with_info(self.sharpen, "sharpen"))
+        look_form.addRow("Smooth", _with_info(self.smooth, "smooth"))
+        look_form.addRow("Contrast", _with_info(self.contrast, "contrast"))
+        look_form.addRow(_with_info(self.autolevel, "autolevel"))
+        look_form.addRow(_with_info(self.invert, "invert"))
+        look_form.addRow(_with_info(self.mirror, "mirror"))
         column.addWidget(look_box)
 
         geo_box = QGroupBox("Geometry")
         geo_form = QFormLayout(geo_box)
         self.border = _spin(0.0, 20.0, 0.5, 0.0, " mm", 1)
-        self.curve_radius = _spin(0.0, 500.0, 5.0, 0.0, " mm", 1)
-        self.curve_radius.setSpecialValueText("flat")
+        self.curve_radius = _radius_spin()
+        self.radius_hint = _hint_label()
         self.back_segments = QSpinBox()
-        self.back_segments.setMaximumWidth(FIELD_WIDTH)
         self.back_segments.setRange(0, 400)
         self.back_segments.setSpecialValueText("auto")
-        self.back_segments.setToolTip(
-            "How many flat strips make up the curved back.\n"
-            "auto picks the fewest that keep the back within 0.05 mm of the\n"
-            "bend - below what a printer resolves. Lower it for a smaller\n"
-            "file, at the cost of a visibly faceted back."
-        )
-        geo_form.addRow("Border", self.border)
-        geo_form.addRow("Bend radius", self.curve_radius)
-        geo_form.addRow("Back strips", self.back_segments)
+        geo_form.addRow("Border", _with_info(self.border, "border"))
+        geo_form.addRow("Bend radius", _with_info(self.curve_radius, "curve_radius", self.radius_hint))
+        geo_form.addRow("Back strips", _with_info(self.back_segments, "back_segments"))
         column.addWidget(geo_box)
 
         self.curve_radius.valueChanged.connect(
             lambda v: self.back_segments.setEnabled(v > 0)
         )
         self.back_segments.setEnabled(False)
+        self.curve_radius.valueChanged.connect(lambda _v: self._enforce_radius(self.curve_radius))
+        for spin in (self.longest, self.pitch, self.max_mm, self.border):
+            spin.valueChanged.connect(lambda _v: self._refresh_radius_limits())
 
         column.addStretch(1)
         return tab
@@ -660,22 +737,18 @@ class LithoGenWindow(QMainWindow):
         size_form = QFormLayout(size_box)
         self.logo_longest = _spin(10, 500, 5, 60.0, " mm", 1)
         self.logo_pitch = _spin(0.05, 1.0, 0.05, 0.2, " mm", 3)
-        size_form.addRow("Longest side", self.logo_longest)
-        size_form.addRow("Sample pitch", self.logo_pitch)
+        size_form.addRow("Longest side", _with_info(self.logo_longest, "logo_longest"))
+        size_form.addRow("Sample pitch", _with_info(self.logo_pitch, "pitch"))
         column.addWidget(size_box)
 
         cut_box = QGroupBox("Cut-out")
         cut_form = QFormLayout(cut_box)
         self.bg_threshold = _spin(0.05, 1.0, 0.05, 0.9)
-        self.bg_threshold.setToolTip(
-            "Anything lighter than this is background and gets cut away.\n"
-            "1.00 keeps everything but pure white. Transparent pixels count\n"
-            "as white, so a cut-out PNG works without changing this."
-        )
 
         self.bg_color_on = QCheckBox("Cut a colour instead")
         self.bg_color = QLineEdit("#ffffff")
         self.bg_color.setPlaceholderText("#rrggbb")
+        self.bg_color.setToolTip(HELP["bg_color"])
         self.bg_color.setMaximumWidth(90)
         self.bg_pick = QPushButton("Pick...")
         self.bg_pick.setMaximumWidth(60)
@@ -684,17 +757,11 @@ class LithoGenWindow(QMainWindow):
         self.bg_swatch.setFixedSize(22, 22)
         self.bg_color.textChanged.connect(self._sync_color_swatch)
         self.bg_tolerance = _spin(0.01, 1.0, 0.01, 0.12)
-        self.bg_tolerance.setToolTip(
-            "How far a pixel may sit from the chosen colour and still count as\n"
-            "background. Raise it for gradients, JPEG mush or anti-aliased\n"
-            "edges; lower it when the artwork is close to the background."
-        )
         color_row = QHBoxLayout()
         color_row.setSpacing(6)
         color_row.addWidget(self.bg_swatch)
         color_row.addWidget(self.bg_color)
         color_row.addWidget(self.bg_pick)
-        color_row.addStretch(1)
         self._sync_color_swatch(self.bg_color.text())
 
         for widget in (self.bg_color, self.bg_pick, self.bg_tolerance):
@@ -704,42 +771,41 @@ class LithoGenWindow(QMainWindow):
         self.bg_color_on.toggled.connect(self.bg_tolerance.setEnabled)
         self.bg_color_on.toggled.connect(lambda on: self.bg_threshold.setEnabled(not on))
         self.min_island = _spin(0.0, 50.0, 0.5, 1.0, " mm2", 1)
-        self.min_island.setToolTip(
-            "Drop kept specks smaller than this, so JPEG noise in the\n"
-            "background does not print as confetti. 0 keeps everything."
-        )
-        cut_form.addRow("Background above", self.bg_threshold)
-        cut_form.addRow(self.bg_color_on)
-        cut_form.addRow("Colour", color_row)
-        cut_form.addRow("Colour tolerance", self.bg_tolerance)
-        cut_form.addRow("Drop specks under", self.min_island)
+        cut_form.addRow("Background above", _with_info(self.bg_threshold, "bg_threshold"))
+        cut_form.addRow(_with_info(self.bg_color_on, "bg_color_on"))
+        cut_form.addRow("Colour", _with_info(color_row, "bg_color"))
+        cut_form.addRow("Colour tolerance", _with_info(self.bg_tolerance, "bg_tolerance"))
+        cut_form.addRow("Drop specks under", _with_info(self.min_island, "min_island"))
         column.addWidget(cut_box)
 
         shape_box = QGroupBox("Shape")
         shape_form = QFormLayout(shape_box)
         self.logo_thickness = _spin(0.4, 10.0, 0.2, 3.0, " mm")
         self.logo_relief = QCheckBox("Tone relief (backlit logo)")
-        self.logo_relief.setToolTip(
-            "Off: one flat height, the usual badge or keychain.\n"
-            "On: the kept area keeps the lithophane's tone-to-thickness\n"
-            "relief, for a logo meant to be lit from behind."
-        )
         self.logo_min_mm = _spin(0.1, 5.0, 0.1, 0.6, " mm")
         self.logo_min_mm.setEnabled(False)
         self.logo_relief.toggled.connect(self.logo_min_mm.setEnabled)
-        shape_form.addRow("Thickness", self.logo_thickness)
-        shape_form.addRow(self.logo_relief)
-        shape_form.addRow("Relief minimum", self.logo_min_mm)
+        shape_form.addRow("Thickness", _with_info(self.logo_thickness, "logo_thickness"))
+        shape_form.addRow(_with_info(self.logo_relief, "logo_relief"))
+        shape_form.addRow("Relief minimum", _with_info(self.logo_min_mm, "logo_min_mm"))
         column.addWidget(shape_box)
 
         geo_box = QGroupBox("Geometry")
         geo_form = QFormLayout(geo_box)
-        self.logo_curve_radius = _spin(0.0, 500.0, 5.0, 0.0, " mm", 1)
-        self.logo_curve_radius.setSpecialValueText("flat")
+        self.logo_curve_radius = _radius_spin()
+        self.logo_radius_hint = _hint_label()
         self.logo_mirror = QCheckBox("Mirror")
-        geo_form.addRow("Bend radius", self.logo_curve_radius)
-        geo_form.addRow(self.logo_mirror)
+        geo_form.addRow(
+            "Bend radius", _with_info(self.logo_curve_radius, "curve_radius", self.logo_radius_hint)
+        )
+        geo_form.addRow(_with_info(self.logo_mirror, "mirror"))
         column.addWidget(geo_box)
+
+        self.logo_curve_radius.valueChanged.connect(
+            lambda _v: self._enforce_radius(self.logo_curve_radius)
+        )
+        for spin in (self.logo_longest, self.logo_pitch, self.logo_thickness):
+            spin.valueChanged.connect(lambda _v: self._refresh_radius_limits())
 
         column.addStretch(1)
         return tab
@@ -766,6 +832,60 @@ class LithoGenWindow(QMainWindow):
         )
         if chosen.isValid():
             self.bg_color.setText(chosen.name())
+
+    def _radius_boxes(self):
+        r"""
+        Each bend radius box with its hint and the settings that size its plate.
+        """
+        return (
+            (self.curve_radius, self.radius_hint, self._lithophane_settings),
+            (self.logo_curve_radius, self.logo_radius_hint, self._logo_settings),
+        )
+
+    def _refresh_radius_limits(self) -> None:
+        r"""
+        Work out the tightest bend each tab allows for the loaded image, show
+        it next to the field and pull up any radius that is now too tight.
+        """
+        for spin, hint, settings_of in self._radius_boxes():
+            if self._image_shape is None:
+                self._radius_limits[spin] = 0.0
+                hint.setText("")
+                continue
+            limit = curve_radius_limit(self._image_shape, settings_of())
+            self._radius_limits[spin] = limit
+            hint.setText(f"min {limit:.1f} mm")
+            hint.setToolTip(
+                f"Tightest bend for this image at this size.\n"
+                f"Below {limit:.1f} mm the two edges of the plate would overlap."
+            )
+            self._radius_floor[spin] = False
+            self._enforce_radius(spin)
+
+    def _enforce_radius(self, spin: QDoubleSpinBox) -> None:
+        r"""
+        Keep a bend radius at or above the plate's limit; 0 (flat) is always allowed.
+        Stepping down from the limit goes to flat, so the arrows can still reach it.
+
+        :param spin: the bend radius box that changed
+        """
+        if self._enforcing:
+            return
+        limit = self._radius_limits.get(spin, 0.0)
+        value = spin.value()
+        if 0.0 < value < limit:
+            at_floor = self._radius_floor.get(spin, False)
+            target = 0.0 if at_floor else limit
+            self._enforcing = True
+            spin.setValue(target)
+            self._enforcing = False
+            if target:
+                self.statusBar().showMessage(
+                    f"Bend radius raised to {limit:.1f} mm: any tighter and the edges "
+                    f"of this plate would overlap."
+                )
+            value = target
+        self._radius_floor[spin] = bool(limit) and abs(value - limit) < 1e-6
 
     def _on_mode_changed(self, _index: int) -> None:
         if self._image_path:
@@ -810,9 +930,17 @@ class LithoGenWindow(QMainWindow):
         )
         if not path:
             return
+        try:
+            self._image_shape = load_grayscale(path).shape
+        except Exception as exc:
+            QMessageBox.critical(self, "LithoGen", f"Could not open the image:\n{exc}")
+            return
         self._image_path = path
         self.image_label.setText(os.path.basename(path))
         self.generate_button.setEnabled(True)
+        self.tabs.setEnabled(True)
+        self.tabs.setToolTip("")
+        self._refresh_radius_limits()
         self.generate_preview()
 
     def current_settings(self) -> LithophaneSettings:

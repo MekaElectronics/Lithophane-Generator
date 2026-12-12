@@ -10,10 +10,11 @@ from __future__ import annotations
 from .core import (
     LithophaneResult,
     LithophaneSettings,
+    curve_radius_limit,
     generate,
     settings_dict,
 )
-from .geometry import Mesh, build_mesh, check_watertight
+from .geometry import Mesh, build_mesh, check_watertight, min_curve_radius
 from .imaging import load_grayscale, prepare
 from .tone import add_border, tone_to_thickness
 from .writers import write_3mf, write_binary_stl, write_mesh
@@ -25,8 +26,10 @@ __all__ = [
     "add_border",
     "build_mesh",
     "check_watertight",
+    "curve_radius_limit",
     "generate",
     "load_grayscale",
+    "min_curve_radius",
     "prepare",
     "settings_dict",
     "tone_to_thickness",

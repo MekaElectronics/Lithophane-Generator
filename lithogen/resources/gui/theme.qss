@@ -85,7 +85,7 @@ QComboBox QAbstractItemView {
     outline: none;
 }
 
-QCheckBox { spacing: 7px; padding: 2px 0; }
+QCheckBox { spacing: 7px; padding: 2px 0; background: transparent; }
 QCheckBox::indicator {
     width: 15px;
     height: 15px;
@@ -99,6 +99,23 @@ QCheckBox::indicator:checked {
     border: 1px solid @amber;
 }
 QCheckBox::indicator:disabled { background: #333333; border: 1px solid #3f3f3f; }
+
+/* the "i" next to each setting, and the dim note after it -------- */
+QLabel#info {
+    color: @text-dim;
+    border: 1px solid @text-off;
+    border-radius: 8px;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 11px;
+    font-weight: bold;
+    font-style: italic;
+}
+QLabel#info:hover {
+    color: @charcoal;
+    background: @amber;
+    border: 1px solid @amber;
+}
+QLabel#hint { color: @text-dim; font-size: 11px; }
 
 /* buttons ------------------------------------------------------- */
 QPushButton {

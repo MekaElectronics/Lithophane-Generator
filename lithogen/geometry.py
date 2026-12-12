@@ -7,9 +7,43 @@ Watertight mesh construction from a thickness map.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 BACK_CHORD_TOLERANCE_MM = 0.05
+
+def min_curve_radius(width_mm: float, max_thickness_mm: float = 0.0) -> float:
+    r"""
+    Tightest bend radius that keeps the two side edges of a bent plate apart.
+
+    The back of the plate lies on the cylinder, so it spans width / radius
+    radians. Past a full turn the side edges run into each other; this leaves
+    a gap of air between them, and stays above the plate thickness.
+
+    :param width_mm: plate width, the length that gets wrapped
+    :param max_thickness_mm: thickest point of the plate
+    :return: minimum radius in mm, rounded up to 0.1 mm
+    """
+    wrap = width_mm / (2.0 * math.pi)
+    limit = max(wrap, max_thickness_mm + 0.1)
+    return math.ceil(limit * 10.0 - 1e-6) / 10.0
+
+
+def check_curve_radius(curve_radius: float, width_mm: float, max_thickness_mm: float) -> None:
+    r"""
+    Refuse a bend radius that would fold the plate into itself.
+
+    :param curve_radius: requested bend radius
+    :param width_mm: plate width
+    :param max_thickness_mm: thickest point of the plate
+    """
+    limit = min_curve_radius(width_mm, max_thickness_mm)
+    if curve_radius < limit:
+        raise ValueError(
+            f"bend radius {curve_radius:g} mm is too tight for a {width_mm:.1f} mm wide plate: "
+            f"the edges would overlap. Use at least {limit:.1f} mm, or leave the plate flat."
+        )
 
 
 class Mesh:
@@ -296,6 +330,8 @@ def build_mesh(
     rows, cols = thickness.shape
     width_mm = (cols - 1) * pitch_mm
     height_mm = (rows - 1) * pitch_mm
+    if curve_radius:
+        check_curve_radius(curve_radius, width_mm, float(thickness.max()))
 
     xs = np.arange(cols, dtype=np.float32) * pitch_mm
     ys = (rows - 1 - np.arange(rows, dtype=np.float32)) * pitch_mm
@@ -304,8 +340,6 @@ def build_mesh(
             raise ValueError(f"mask is {mask.shape}, thickness is {thickness.shape}")
         verts, faces = _masked_shell(thickness, mask, xs, ys, adaptive_diagonals)
         if curve_radius:
-            if curve_radius <= thickness.max():
-                raise ValueError("curve_radius must exceed the maximum thickness")
             verts = _bend(verts, curve_radius, width_mm)
         return Mesh(verts.astype(np.float32), faces.astype(np.int32))
 
@@ -365,8 +399,6 @@ def build_mesh(
 
     verts = np.concatenate(vertices).astype(np.float32)
     if curve_radius:
-        if curve_radius <= thickness.max():
-            raise ValueError("curve_radius must exceed the maximum thickness")
         verts = _bend(verts, curve_radius, width_mm)
 
     return Mesh(verts, np.concatenate(faces).astype(np.int32))
