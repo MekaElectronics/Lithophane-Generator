@@ -24,5 +24,11 @@
     "min_island": "Drop kept specks smaller than this, so JPEG noise in the\nbackground does not print as confetti. 0 keeps everything.",
     "logo_thickness": "Height of the logo. 2 to 4 mm suits a keychain or a badge.",
     "logo_relief": "Off: one flat height, the usual badge or keychain.\nOn: the kept area keeps the lithophane's tone-to-thickness\nrelief, for a logo meant to be lit from behind.",
-    "logo_min_mm": "Thinnest point of the relief, at the lightest parts of the logo.\nOnly used with tone relief on."
+    "logo_min_mm": "Thinnest point of the relief, at the lightest parts of the logo.\nOnly used with tone relief on.",
+    "stamp_model": "An STL of your own model, such as a phone stand, to put the logo on.\nIt must be watertight (closed); slicers can repair one that is not.",
+    "stamp_operation": "Engrave: cut the logo into the face.\nEmboss: raise the logo out of the face, e.g. for a colour change.\nCut through: cut the logo right through the wall, like a stencil,\nso light shines through it.",
+    "stamp_depth": "How deep the logo is engraved, or how high it is embossed.\n0.6 to 1 mm reads well on most prints. Cut through measures\nthe wall itself.",
+    "stamp_rotation": "Turns the logo on the face, counter-clockwise.",
+    "stamp_offset": "Nudges the logo along the face from where you clicked:\nright and up, as seen looking at the face.",
+    "stamp_place": "Place on model: click the face where the logo goes; it sits flat\non that face, the right way round.\nApply: engrave, emboss or cut the logo into the model.\nRemove model: go back to a standalone logo."
 }

@@ -13,7 +13,7 @@ Lithophane Generator reads an image, works out the right thickness for every poi
 ## Why use it?
 
 - **Private and offline:** Your photos never leave your machine. Online lithophane makers upload your pictures to someone else's server, and this tool does not.
-- **Ready to slice:** The mesh is checked for holes and non-manifold edges before it is saved, so it goes straight into Cura, PrusaSlicer, Bambu Studio or OrcaSlicer without a repair pass.
+- **Ready to slice:** The mesh is checked for holes and non-manifold edges before it is saved, so it goes straight into the slicer of your preference without a repair pass.
 - **Prints that look right:** The default tone curve models how light actually fades through plastic (the Beer–Lambert law). Mid-tones come out as mid-tones, instead of the muddy shadows you get from a plain linear mapping.
 - **See it before you print:** The GUI shows the plate in 3D, lit from behind, so you can adjust it before you spend hours printing.
 - **Fast:** A 60 × 42 mm plate takes well under a second. The tool also estimates the volume and weight in PLA.
@@ -27,6 +27,7 @@ Lithophane Generator reads an image, works out the right thickness for every poi
 | **Night-light and lamp shades**                                       | Curved plate, large radius, thin minimum                   |
 | **Logo keychains and badges** shaped like the design, not a rectangle | `--cutout`                                                 |
 | **Gifts and memorials** from family photos                            | Default settings, with `--denoise` for old or grainy scans |
+| **Your own models** with a logo engraved, embossed or cut through     | GUI, Logo tab, **Apply to a model**                        |
 
 ## Features
 
@@ -77,6 +78,23 @@ python gui.py
 ```
 
 Open an image, pick the **Lithophane** tab for photo plates or the **Logo** tab for cut-out designs, adjust the settings and watch the 3D preview update. You can move the light, change the plate's opacity and rotate the model to judge the result the way it will look when backlit. Hover over or click the **i** next to any setting to see what it does. Export to STL or 3MF when you are happy with it.
+
+## Logos on your own models
+
+Got a phone stand, a box or a sign you modelled yourself? The Logo tab can put the logo straight onto it:
+
+1. Open the logo image and switch to the **Logo** tab.
+2. Under **Apply to a model**, load your model (STL, watertight).
+3. Click the face where the logo goes. It sits flat on that face, the right way round, shown in amber.
+4. Choose **Engrave** (cut in), **Emboss** (raised) or **Cut through** (a window through the wall), and adjust the depth, rotation and offset.
+5. Press **Apply**, check the result, then **Save as...** for one printable STL or 3MF.
+
+The logo goes on flat faces. If the face under it is not flat, or the logo runs off the edge, the status bar warns you. From Python, `lithogen.stamp_logo()` does the same thing.
+
+Here is a demo:
+<p align="center">
+  <img src="lithogen/resources/md/preview_logo.gif" width="600" />
+</p>
 
 ## Using the command line
 
@@ -198,6 +216,7 @@ The Beer–Lambert curve chooses each thickness so that the light coming through
 - `numpy`, `scipy`, `Pillow`: the core engine
 - `PyQt5`, `vtk`: the desktop app
 - `matplotlib`: `--preview` only
+- `manifold3d`: putting a logo on your own model
 
 `pip install -r requirements.txt` installs all of them.
 
@@ -213,7 +232,7 @@ ReleaseNotes.html    version history
 
 ## Release notes
 
-See [ReleaseNotes.html](ReleaseNotes.html) for the version history. The current version is **1.1.0**.
+See [ReleaseNotes.html](ReleaseNotes.html) for the version history. The current version is **1.2.0**.
 
 ## Contributing
 

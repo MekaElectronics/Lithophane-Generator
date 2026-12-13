@@ -49,6 +49,16 @@ except ImportError as exc:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lithogen import LithophaneSettings, curve_radius_limit, generate, load_grayscale  # noqa: E402
+from lithogen.stamp import (  # noqa: E402
+    face_frame,
+    load_model,
+    logo_tool,
+    probe_under,
+    respan,
+    stamp_logo,
+    tool_span,
+    transform,
+)
 from lithogen.imaging import RESAMPLE_FILTERS  # noqa: E402,F401
 from lithogen.tone import CURVES  # noqa: E402
 
@@ -170,6 +180,54 @@ class GenerateWorker(QThread):
             self.failed.emit(str(exc))
         else:
             self.finished_ok.emit(result)
+
+
+class StampWorker(QThread):
+    r"""
+    Puts the logo on the model off the UI thread.
+    """
+
+    finished_ok = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self._kwargs = kwargs
+
+    def run(self) -> None:
+        try:
+            result = stamp_logo(**self._kwargs)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+        else:
+            self.finished_ok.emit(result)
+
+
+def mesh_to_polydata(mesh) -> "vtk.vtkPolyData":
+    r"""
+    A lithogen Mesh as VTK polydata, keeping the face order so picked cell ids
+    match the mesh's faces.
+
+    :param mesh: lithogen Mesh
+    :return: the polydata
+    """
+    from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    import numpy as np
+
+    points = vtk.vtkPoints()
+    points.SetData(numpy_to_vtk(np.ascontiguousarray(mesh.vertices, dtype=np.float32), deep=True))
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    offsets = np.arange(0, 3 * faces.shape[0] + 1, 3, dtype=np.int64)
+    polys = vtk.vtkCellArray()
+    polys.SetData(
+        numpy_to_vtkIdTypeArray(offsets, deep=True),
+        numpy_to_vtkIdTypeArray(np.ascontiguousarray(faces.ravel()), deep=True),
+    )
+    data = vtk.vtkPolyData()
+    data.SetPoints(points)
+    data.SetPolys(polys)
+    return data
+
 
 class BusyBadge(QWidget):
     r"""
@@ -399,6 +457,13 @@ class LithoGenWindow(QMainWindow):
         self.setWindowTitle("LithoGen")
         self.setGeometry(100, 100, 1300, 800)
 
+        self._model = None  # Mesh of the loaded STL, for "Apply to a model"
+        self._model_path: str | None = None
+        self._placement = None  # (point, normal) picked on the model
+        self._picking = False
+        self._tool_cache = (None, None)  # (key, flat logo tool in face coordinates)
+        self._wall_range = None  # (thinnest, thickest) wall under the logo, for cut through
+        self.overlay_actor = None
         self._image_shape: tuple[int, int] | None = None
         self._radius_limits: dict = {}
         self._radius_floor: dict = {}
@@ -475,6 +540,9 @@ class LithoGenWindow(QMainWindow):
         self.interactor = self.vtk_widget.GetRenderWindow().GetInteractor()
         self._apply_interactor_style()
         self._add_lights()
+        self.picker = vtk.vtkCellPicker()
+        self.picker.SetTolerance(0.0005)
+        self.interactor.AddObserver("LeftButtonPressEvent", self._on_left_press, 10.0)
 
         self.statusBar().showMessage("Open an image to start.")
 
@@ -640,8 +708,7 @@ class LithoGenWindow(QMainWindow):
         self.tabs.addTab(self._build_logo_tab(), "Logo")
         self.tabs.currentChanged.connect(self._on_mode_changed)
         # Nothing to tune until there is an image; open_image turns this on.
-        self.tabs.setEnabled(False)
-        self.tabs.setToolTip("Open an image to change the settings.")
+        self._set_settings_enabled(False)
         column.addWidget(self.tabs)
 
         self.generate_button = QPushButton("Generate preview")
@@ -664,6 +731,19 @@ class LithoGenWindow(QMainWindow):
 
         column.addStretch(1)
         return column
+
+    def _set_settings_enabled(self, enabled: bool) -> None:
+        r"""
+        Lock or unlock the settings inside both tabs. The tab bar itself stays
+        usable, so either mode can be picked before an image is open.
+
+        :param enabled: True once an image is loaded
+        """
+        hint = "" if enabled else "Open an image to change the settings."
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            page.setEnabled(enabled)
+            page.setToolTip(hint)
 
     def _build_lithophane_tab(self) -> QWidget:
         tab = QWidget()
@@ -807,8 +887,75 @@ class LithoGenWindow(QMainWindow):
         for spin in (self.logo_longest, self.logo_pitch, self.logo_thickness):
             spin.valueChanged.connect(lambda _v: self._refresh_radius_limits())
 
+        column.addWidget(self._build_stamp_box())
         column.addStretch(1)
         return tab
+
+    def _build_stamp_box(self) -> QGroupBox:
+        r"""
+        "Apply to a model": engrave, emboss or cut the logo into a loaded STL.
+        """
+        box = QGroupBox("Apply to a model")
+        form = QFormLayout(box)
+
+        self.model_button = QPushButton("Load model...")
+        self.model_button.clicked.connect(self.open_model)
+        self.model_label = _hint_label()
+        self.model_label.setText("none")
+        model_row = QHBoxLayout()
+        model_row.setSpacing(6)
+        model_row.addWidget(self.model_button)
+        form.addRow("Model", _with_info(model_row, "stamp_model", self.model_label))
+
+        self.stamp_operation = QComboBox()
+        self.stamp_operation.addItems(["Engrave", "Emboss", "Cut through"])
+        form.addRow("Operation", _with_info(self.stamp_operation, "stamp_operation"))
+
+        self.stamp_depth = _spin(0.2, 10.0, 0.1, 0.8, " mm")
+        self.stamp_depth_hint = _hint_label()
+        form.addRow("Depth", _with_info(self.stamp_depth, "stamp_depth", self.stamp_depth_hint))
+
+        self.stamp_rotation = _spin(-180.0, 180.0, 15.0, 0.0, " °", 1)
+        self.stamp_rotation.setWrapping(True)
+        form.addRow("Rotation", _with_info(self.stamp_rotation, "stamp_rotation"))
+
+        self.stamp_offset_x = _spin(-200.0, 200.0, 0.5, 0.0, " mm", 1)
+        self.stamp_offset_y = _spin(-200.0, 200.0, 0.5, 0.0, " mm", 1)
+        form.addRow("Offset right", _with_info(self.stamp_offset_x, "stamp_offset"))
+        form.addRow("Offset up", _with_info(self.stamp_offset_y, "stamp_offset"))
+
+        self.place_button = QPushButton("Place on model")
+        self.place_button.setCheckable(True)
+        self.place_button.setObjectName("pick")  # amber while waiting for the click
+        self.place_button.toggled.connect(self._arm_pick)
+        self.apply_button = QPushButton("Apply")
+        self.apply_button.clicked.connect(self.generate_preview)
+        self.clear_model_button = QPushButton("Remove model")
+        self.clear_model_button.clicked.connect(self.clear_model)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        buttons.addWidget(self.place_button)
+        buttons.addWidget(self.apply_button)
+        buttons.addWidget(self.clear_model_button)
+        form.addRow(_with_info(buttons, "stamp_place"))
+
+        for widget in (self.stamp_operation, self.stamp_depth, self.stamp_rotation,
+                       self.stamp_offset_x, self.stamp_offset_y):
+            signal = widget.currentIndexChanged if isinstance(widget, QComboBox) else widget.valueChanged
+            signal.connect(lambda *_a: self._schedule_overlay())
+        for widget in (self.logo_longest, self.logo_pitch, self.bg_threshold,
+                       self.bg_tolerance, self.min_island):
+            widget.valueChanged.connect(lambda *_a: self._schedule_overlay())
+        self.bg_color_on.toggled.connect(lambda *_a: self._schedule_overlay())
+        self.stamp_operation.currentIndexChanged.connect(lambda *_a: self._sync_stamp_controls())
+
+        self._overlay_timer = QTimer(self)
+        self._overlay_timer.setSingleShot(True)
+        self._overlay_timer.setInterval(200)
+        self._overlay_timer.timeout.connect(self._update_overlay)
+
+        self._sync_stamp_controls()
+        return box
 
     def _sync_color_swatch(self, text: str) -> None:
         colour = QColor(text.strip())
@@ -887,6 +1034,252 @@ class LithoGenWindow(QMainWindow):
             value = target
         self._radius_floor[spin] = bool(limit) and abs(value - limit) < 1e-6
 
+    # ------------------------------------------------------- apply to a model
+
+    STAMP_OPERATIONS = ("engrave", "emboss", "cut")
+
+    def _stamp_operation(self) -> str:
+        return self.STAMP_OPERATIONS[self.stamp_operation.currentIndex()]
+
+    def _stamp_active(self) -> bool:
+        r"""
+        True when the Logo tab is driving a loaded model rather than a standalone logo.
+        """
+        return self._model is not None and self.tabs.currentIndex() == 1
+
+    def _sync_stamp_controls(self) -> None:
+        r"""
+        Enable each control only when it can do something.
+        """
+        loaded = self._model is not None
+        for widget in (self.stamp_operation, self.stamp_depth, self.stamp_rotation,
+                       self.stamp_offset_x, self.stamp_offset_y, self.place_button,
+                       self.clear_model_button):
+            widget.setEnabled(loaded)
+        cut = self._stamp_operation() == "cut"
+        self.stamp_depth.setEnabled(loaded and not cut)
+        self.apply_button.setEnabled(loaded and self._placement is not None)
+
+        self._show_wall_hint()
+
+    def _show_wall_hint(self) -> None:
+        r"""
+        For cut through, show how thick the wall is under the logo; the cut goes
+        to the thickest point.
+        """
+        if self._stamp_operation() != "cut":
+            self.stamp_depth_hint.setText("")
+        elif self._placement is None:
+            self.stamp_depth_hint.setText("wall: place first")
+        elif self._wall_range is None:
+            self.stamp_depth_hint.setText("nothing behind")
+        else:
+            lo, hi = self._wall_range
+            span = f"{hi:.2f}" if hi - lo < 0.05 else f"{lo:.2f}-{hi:.2f}"
+            self.stamp_depth_hint.setText(f"wall {span} mm")
+
+    def open_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open model", "", "STL models (*.stl)")
+        if not path:
+            return
+        try:
+            model = load_model(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "LithoGen", f"Could not use this model:\n{exc}")
+            return
+        self._model, self._model_path = model, path
+        self._placement = None
+        self._result = None
+        self.save_button.setEnabled(False)
+        self.model_label.setText(os.path.basename(path))
+        self._sync_stamp_controls()
+        self.display_meshes(model)
+        self.place_button.setChecked(True)
+        self.statusBar().showMessage("Click the face of the model where the logo goes.")
+
+    def clear_model(self) -> None:
+        self.place_button.setChecked(False)
+        self._model = self._model_path = self._placement = None
+        self._result = None
+        self.model_label.setText("none")
+        self._sync_stamp_controls()
+        self.generate_preview()
+
+    def _arm_pick(self, armed: bool) -> None:
+        self._picking = armed
+        self._apply_interactor_style()
+        if armed:
+            self.vtk_widget.setCursor(Qt.CrossCursor)
+            self.statusBar().showMessage("Click the face of the model where the logo goes.")
+        else:
+            self.vtk_widget.unsetCursor()
+
+    def _on_left_press(self, _caller, _event) -> None:
+        r"""
+        The placement click: find the face under the pointer and sit the logo on it.
+        """
+        if not self._picking or self._model is None or self.actor is None:
+            return
+        x, y = self.interactor.GetEventPosition()
+        if not self.picker.Pick(x, y, 0, self.renderer) or self.picker.GetActor() is not self.actor:
+            self.statusBar().showMessage("That missed the model; click on one of its faces.")
+            return
+        cell = self.picker.GetCellId()
+        normal = tuple(float(c) for c in self._model.face_normals()[cell])
+        point = tuple(float(c) for c in self.picker.GetPickPosition())
+        self._placement = (point, normal)
+        self.stamp_offset_x.setValue(0.0)
+        self.stamp_offset_y.setValue(0.0)
+        self.place_button.setChecked(False)
+        self._sync_stamp_controls()
+        self._update_overlay()
+        self.statusBar().showMessage(
+            "Logo placed. Adjust rotation, offset and depth, then press Apply."
+        )
+
+    def _schedule_overlay(self) -> None:
+        if self._model is not None and self._placement is not None:
+            self._sync_stamp_controls()
+            self._overlay_timer.start()
+
+    def _stamp_tool_base(self):
+        r"""
+        The flat logo tool in face coordinates (z 0..1), cached while the logo
+        settings hold; depth changes only restretch it.
+        """
+        settings = self._logo_settings()
+        key = (repr(settings), self._image_path)
+        if self._tool_cache[0] != key:
+            self._tool_cache = (key, logo_tool(self._image_path, settings, 0.0, 1.0))
+        return self._tool_cache[1]
+
+    def _stamp_frame(self):
+        point, normal = self._placement
+        return face_frame(
+            point, normal, self.stamp_rotation.value(),
+            (self.stamp_offset_x.value(), self.stamp_offset_y.value()),
+        )
+
+    def _update_overlay(self) -> None:
+        r"""
+        Show the stand with the logo floating on it in amber; no boolean yet.
+        """
+        if self._model is None or self._placement is None or not self._image_path:
+            return
+        frame = self._stamp_frame()
+        operation = self._stamp_operation()
+        try:
+            base = self._stamp_tool_base()
+            thickness = None
+            if operation == "cut":
+                probe = probe_under(self._model, frame, base)
+                thickness = probe["max_thickness"]
+                self._wall_range = (
+                    (probe["min_thickness"], thickness) if thickness is not None else None
+                )
+                self._show_wall_hint()
+            local = respan(base, *tool_span(operation, self.stamp_depth.value(), thickness))
+        except Exception as exc:
+            self.statusBar().showMessage(f"Cannot build the logo: {exc}")
+            return
+        if self._stamp_active():
+            # The applied result no longer matches the settings; Apply again to save.
+            self._result = None
+            self.save_button.setEnabled(False)
+        self.display_meshes(self._model, transform(local, frame), reset_camera=False)
+
+    def _stamp_kwargs(self) -> dict:
+        point, normal = self._placement
+        return dict(
+            model=self._model,
+            image_path=self._image_path,
+            settings=self._logo_settings(),
+            point=point,
+            normal=normal,
+            operation=self._stamp_operation(),
+            depth=self.stamp_depth.value(),
+            rotation_deg=self.stamp_rotation.value(),
+            offset=(self.stamp_offset_x.value(), self.stamp_offset_y.value()),
+        )
+
+    def _on_stamped(self, result) -> None:
+        QApplication.restoreOverrideCursor()
+        self.badge.stop()
+        self._result = result
+        self.generate_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        self._sync_stamp_controls()
+        stats = result.stats
+        what = {"engrave": "engraved", "emboss": "embossed", "cut": "cut through"}[self._stamp_operation()]
+        lines = [
+            f"model      {os.path.basename(self._model_path)}",
+            f"logo       {what}, {result.depth_mm:.2f} mm",
+            f"mesh       {result.mesh.triangle_count():,} triangles",
+            f"check      {'watertight' if stats.get('watertight') else 'NOT watertight'}",
+            f"volume     {stats.get('volume_mm3', 0.0) / 1000.0:.2f} cm3",
+        ]
+        self.info_label.setText("\n".join(lines))
+        self.info_label.setVisible(True)
+        self.display_meshes(result.mesh, reset_camera=False)
+        if result.flat:
+            self.statusBar().showMessage("Logo applied. Save as... to export the model.")
+        else:
+            self.statusBar().showMessage(
+                "Logo applied, but the face is not flat under all of it, or the logo runs "
+                "off the edge: check the result before printing."
+            )
+
+    def display_meshes(self, mesh, overlay=None, reset_camera: bool = True) -> None:
+        r"""
+        Show a mesh, optionally with the logo tool floating on it in amber.
+
+        :param mesh: the main mesh; picking works on it
+        :param overlay: optional second mesh drawn semi-transparent
+        :param reset_camera: frame the view on the mesh
+        """
+        normals = vtk.vtkPolyDataNormals()
+        normals.SetInputData(mesh_to_polydata(mesh))
+        normals.SplittingOn()
+        normals.SetFeatureAngle(35.0)
+        normals.ConsistencyOff()
+        normals.Update()
+        mapper = vtk.vtkPolyDataMapper()
+        mapper.SetInputConnection(normals.GetOutputPort())
+
+        self.actor = vtk.vtkActor()
+        self.actor.SetMapper(mapper)
+        prop = self.actor.GetProperty()
+        prop.SetColor(*MODEL_RGB)
+        prop.SetOpacity(self.opacity.value() / 100.0)
+        prop.SetSpecular(0.25)
+        prop.SetSpecularPower(20)
+
+        self.renderer.RemoveAllViewProps()
+        self.renderer.AddActor(self.actor)
+        self.overlay_actor = None
+        if overlay is not None:
+            tool_mapper = vtk.vtkPolyDataMapper()
+            tool_mapper.SetInputData(mesh_to_polydata(overlay))
+            self.overlay_actor = vtk.vtkActor()
+            self.overlay_actor.SetMapper(tool_mapper)
+            self.overlay_actor.PickableOff()
+            self.overlay_actor.GetProperty().SetColor(*as_rgb(AMBER))
+            self.overlay_actor.GetProperty().SetOpacity(0.75)
+            self.renderer.AddActor(self.overlay_actor)
+
+        if reset_camera:
+            bounds = self.actor.GetBounds()
+            self._model_centre = (
+                (bounds[0] + bounds[1]) / 2.0,
+                (bounds[2] + bounds[3]) / 2.0,
+                (bounds[4] + bounds[5]) / 2.0,
+            )
+            span = max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
+            self._light_reach = 2.0 * (span or 100.0)
+            self.renderer.ResetCamera()
+        self._update_light()
+        self.vtk_widget.GetRenderWindow().Render()
+
     def _on_mode_changed(self, _index: int) -> None:
         if self._image_path:
             self.generate_preview()
@@ -895,6 +1288,10 @@ class LithoGenWindow(QMainWindow):
         r"""
         Swap between trackball (drag to turn) and joystick (click to spin)
         """
+        if self._picking:
+            # While waiting for the placement click, the mouse must not move the camera.
+            self.interactor.SetInteractorStyle(vtk.vtkInteractorStyleUser())
+            return
         drag = self.rotation_mode.currentIndex() == 1
         speed = self.rotation_speed.value()
 
@@ -938,8 +1335,7 @@ class LithoGenWindow(QMainWindow):
         self._image_path = path
         self.image_label.setText(os.path.basename(path))
         self.generate_button.setEnabled(True)
-        self.tabs.setEnabled(True)
-        self.tabs.setToolTip("")
+        self._set_settings_enabled(True)
         self._refresh_radius_limits()
         self.generate_preview()
 
@@ -995,11 +1391,24 @@ class LithoGenWindow(QMainWindow):
             QMessageBox.warning(self, "LithoGen", str(exc))
             return
 
+        if self._stamp_active() and self._placement is None:
+            self.display_meshes(self._model)
+            self.statusBar().showMessage("Press Place on model, then click where the logo goes.")
+            return
+
         self.generate_button.setEnabled(False)
         self.save_button.setEnabled(False)
         self.statusBar().showMessage("Generating...")
         self.badge.start()
         QApplication.setOverrideCursor(Qt.WaitCursor)
+
+        if self._stamp_active():
+            self.apply_button.setEnabled(False)
+            self._worker = StampWorker(**self._stamp_kwargs())
+            self._worker.finished_ok.connect(self._on_stamped)
+            self._worker.failed.connect(self._on_failed)
+            self._worker.start()
+            return
 
         self._worker = GenerateWorker(self._image_path, self._preview_stl, settings)
         self._worker.finished_ok.connect(self._on_generated)
@@ -1023,13 +1432,18 @@ class LithoGenWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         self.badge.stop()
         self.generate_button.setEnabled(True)
+        if self._model is not None:
+            self._sync_stamp_controls()
         self.statusBar().showMessage("Generation failed.")
         QMessageBox.critical(self, "LithoGen", f"Generation failed:\n{message}")
 
     def save_as(self) -> None:
         if not self._result or not self._image_path:
             return
-        suggested = os.path.splitext(os.path.basename(self._image_path))[0] + ".3mf"
+        if self._stamp_active() and self._model_path:
+            suggested = os.path.splitext(os.path.basename(self._model_path))[0] + "_logo.3mf"
+        else:
+            suggested = os.path.splitext(os.path.basename(self._image_path))[0] + ".3mf"
         path, _ = QFileDialog.getSaveFileName(
             self, "Save lithophane", suggested, "3MF (*.3mf);;STL (*.stl)"
         )

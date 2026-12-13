@@ -175,6 +175,40 @@
                 </p>
             </div>
         </div>
+
+        <div class="header">
+            <div class="header-content">
+                <button onclick="toggleReleaseNotes('releaseNotes120')"><strong>Version: 1.2.0</strong></button>
+                <p>Release Date: <strong>December 12, 2026</strong></p>
+            </div>
+        </div>
+
+        <div id="releaseNotes120" class="release-notes">
+            <div class="section">
+                <h2>Features</h2>
+                <ul>
+                    <li>Put a logo on your own model: load an STL (a phone stand, for instance) in the Logo tab, click the face where the logo goes, then engrave it, emboss it or cut it right through the wall. The result is saved as one printable STL or 3MF.</li>
+                    <li>Every setting in the GUI now has an "i" icon explaining what it does, on hover or on click. The texts live in <code>lithogen/resources/gui/help.json</code>.</li>
+                    <li>The bend radius shows the tightest curve the current image allows.</li>
+                    <li>The settings stay locked until an image is open.</li>
+                </ul>
+            </div>
+
+            <div class="section">
+                <h2>Fixes</h2>
+                <ul>
+                    <li>A bend radius too tight for the plate width made the edges of a curved plate overlap. It is now refused, in the GUI, the command line and the Python API, with the minimum radius in the message.</li>
+                </ul>
+            </div>
+
+            <div class="section">
+                <h2>Additional Information</h2>
+                <p>
+                    Putting a logo on a model needs <code>manifold3d</code> (<code>pip install manifold3d</code>). The model must be watertight, and the logo goes on flat faces.
+                    The GUI resources moved to <code>lithogen/resources/gui/</code>.
+                </p>
+            </div>
+        </div>
     </div>
 
     <script>

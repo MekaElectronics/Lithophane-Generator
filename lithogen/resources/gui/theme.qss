@@ -143,6 +143,14 @@ QPushButton#primary:disabled {
     border: 1px solid #3f3a33;
 }
 
+/* "Place on model" while it is armed: the next click in the viewer places the logo */
+QPushButton#pick:checked {
+    background: @amber;
+    color: @charcoal;
+    border: 1px solid @amber;
+}
+QPushButton#pick:checked:hover { background: @amber-hover; color: @charcoal; }
+
 /* slider -------------------------------------------------------- */
 QSlider::groove:horizontal {
     height: 4px;
