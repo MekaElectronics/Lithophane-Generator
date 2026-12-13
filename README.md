@@ -55,7 +55,19 @@ Lithophane Generator reads an image, works out the right thickness for every poi
 - Watertight check, with a plate-size, volume and weight report
 - Thickness-map preview and a dry-run mode for trying settings quickly
 
-## Quick start
+## Download
+
+**No Python needed.** A ready-to-run Windows version is available on the [latest release](https://github.com/MekaElectronics/Lithophane-Generator/releases/latest) page:
+
+1. Download `LithoGen-<version>-Windows.zip` under **Assets**.
+2. Unzip it anywhere, for example to your Desktop.
+3. Open the `LithoGen` folder and run **`LithoGen.exe`**.
+
+It includes the full desktop app and the command-line tool (`lithogen-cli.exe`), and like everything else here it runs entirely offline. Windows may warn about an unknown publisher the first time, because the app is not code-signed: click **More info**, then **Run anyway**.
+
+## Running from source
+
+If you have Python, you can run the latest code directly:
 
 ```bash
 git clone https://github.com/MekaElectronics/Lithophane-Generator.git
@@ -220,6 +232,17 @@ The Beer–Lambert curve chooses each thickness so that the light coming through
 
 `pip install -r requirements.txt` installs all of them.
 
+## Building the app yourself
+
+The downloadable version is built with PyInstaller. To build it from source:
+
+```bash
+pip install -r requirements.txt pyinstaller
+python pack/build.py
+```
+
+The app and a zip of it land in `pack/dist/`. A build runs only on the system it was made on, so build on Windows for Windows, and so on.
+
 ## Project layout
 
 ```
@@ -227,6 +250,7 @@ LithoGen.py          command-line entry point
 gui.py               desktop app (PyQt5 + VTK)
 lithogen/            the engine: imaging, tone curves, geometry, STL/3MF writers
 lithogen_tutorial/   notebook walking through the approach, with a sample image
+pack/                build script and PyInstaller spec for the standalone app
 ReleaseNotes.html    version history
 ```
 

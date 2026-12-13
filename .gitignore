@@ -3,3 +3,5 @@
 **/*.bkp
 **/*.bak
 **/__pycache__/
+pack/build/
+pack/dist/
